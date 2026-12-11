@@ -25,6 +25,7 @@ from .prompts import (
 )
 from .providers import (
     Done,
+    ReasoningDelta,
     TextDelta,
     ToolCall,
     TransientProviderError,
@@ -114,11 +115,20 @@ def _run_turn(model, system, messages, tools, provider, read_file=None,
     view = view if view is not None else PrintView()
     assistant_parts = []
     current_text = ""
+    reasoning = ""  # the turn's thinking (vLLM), kept to replay next turn
     tool_calls = []  # {name, args, id, raw_part}
     usage = Usage()
 
     for event in stream(model, system, messages, tools, provider):
-        if isinstance(event, TextDelta):
+        if isinstance(event, ReasoningDelta):
+            # Streamed dimmed so a long think doesn't look like a hang. It is
+            # not part of `text` (the turn's answer, logged and used as the
+            # commit message), only of the replayed conversation.
+            view.assistant_delta(style(event.text, "gray"))
+            reasoning += event.text
+        elif isinstance(event, TextDelta):
+            if reasoning and not current_text and not assistant_parts and not tool_calls:
+                view.assistant_delta("\n\n")  # set the answer off from the thinking
             view.assistant_delta(event.text)
             current_text += event.text
         elif isinstance(event, ToolCall):
@@ -140,6 +150,8 @@ def _run_turn(model, system, messages, tools, provider, read_file=None,
 
     if current_text:
         assistant_parts.append({"type": "text", "text": current_text})
+    if reasoning:
+        assistant_parts.insert(0, {"type": "reasoning", "text": reasoning})
     for tc in tool_calls:
         assistant_parts.append({
             "type": "tool_call",

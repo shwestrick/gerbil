@@ -77,6 +77,7 @@ uv run python tests/test_render.py          # terminal rendering
 uv run python tests/test_empty_turn.py      # glitched empty-turn guard + filter (no network)
 uv run python tests/test_sandbox_cleanup.py # container cleanup on interrupt (no Docker)
 uv run python tests/test_ollama.py          # ollama provider plumbing (live smoke if a server is up)
+uv run python tests/test_vllm.py            # vllm provider + reasoning replay (live smoke if a server is up)
 uv run python tests/test_portkey.py         # portkey provider plumbing (live smoke if configured)
 GOOGLE_API_KEY=... uv run python tests/test_gemini.py   # live Gemini backend
 ```

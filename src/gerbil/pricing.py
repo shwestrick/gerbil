@@ -76,9 +76,9 @@ _pricing_warned: set[str] = set()
 def model_pricing(model: str) -> tuple[float, float] | None:
     """Per-million-token (input, output) pricing for a model, or None when the
     pricing is unknown -- callers must then report cost as N/A rather than
-    invent a number. ollama models run locally and cost nothing, so they price
-    at (0, 0). An unknown model warns once (per process) on stderr."""
-    if model.startswith("ollama:"):
+    invent a number. ollama and vLLM models run locally and cost nothing, so
+    they price at (0, 0). An unknown model warns once (per process) on stderr."""
+    if model.startswith(("ollama:", "vllm:")):
         return (0.0, 0.0)
     key = pricing_match(model)
     if key is not None:

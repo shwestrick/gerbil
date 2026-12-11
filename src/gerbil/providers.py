@@ -3,6 +3,8 @@
 Every provider yields the same stream of events from a unified interface:
 
     TextDelta(text)   incremental assistant text
+    ReasoningDelta(text)   incremental reasoning ("thinking") text, from
+                      servers that return it separately (vLLM's reasoning parser)
     ToolCall(name, args, raw_part)   a requested tool invocation
     _ToolMeta(id)     internal: provider-specific id for the preceding ToolCall
     Done(usage)       end of turn, with token usage
@@ -10,7 +12,11 @@ Every provider yields the same stream of events from a unified interface:
 This lets the agent loop stay provider-agnostic. The unified message format is:
 
     {"role": "user", "content": str | [ {"type": "tool_result"|"text", ...} ]}
-    {"role": "assistant", "content": [ {"type": "text"|"tool_call", ...} ]}
+    {"role": "assistant", "content": [ {"type": "text"|"tool_call"|"reasoning", ...} ]}
+
+A `reasoning` part holds the model's thinking for that turn. Only the vLLM
+provider produces and replays it (some open models are trained to see their
+earlier reasoning again); every other converter skips the part.
 
 A user list normally holds one tool_result per call the assistant just made. A
 `text` item may ride along after them (gerbil appends its context-pressure
@@ -99,7 +105,8 @@ def get_context_window(model: str, provider: str | None = None) -> int | None:
 
     The provider is asked first, so the number can't drift out of date: Gemini
     reports `input_token_limit` and Anthropic `max_input_tokens`. Nobody else
-    does -- the OpenAI models endpoint exposes no context window, a gateway
+    does (besides vLLM, whose /models reports the server's max_model_len)
+    -- the OpenAI models endpoint exposes no context window, a gateway
     model isn't ours to query, and a local ollama model has no endpoint at all
     -- and those used to report nothing, leaving the session banner and the
     context-usage line with no denominator.
@@ -132,6 +139,10 @@ def get_context_window(model: str, provider: str | None = None) -> int | None:
                 api_key=os.environ["ANTHROPIC_API_KEY"], **_timeout_kwargs()
             )
             limit = getattr(client.models.retrieve(model), "max_input_tokens", None)
+        elif provider == "vllm":
+            from .vllm import max_model_len
+
+            limit = max_model_len(model)
         if limit:
             record_observation(model, int(limit), provider)
             return int(limit)
@@ -183,6 +194,11 @@ class TextDelta:
 
 
 @dataclass
+class ReasoningDelta:
+    text: str
+
+
+@dataclass
 class ToolCall:
     name: str
     args: dict
@@ -213,6 +229,9 @@ def detect_provider(model: str) -> str:
     # ollama:<NAME> selects a local model served by ollama (OpenAI-compatible).
     if model.startswith("ollama:"):
         return "ollama"
+    # vllm:<NAME> selects a model on a running vLLM server (OpenAI-compatible).
+    if model.startswith("vllm:"):
+        return "vllm"
     # portkey:<MODEL> routes through a Portkey AI gateway. A bare @provider/model
     # name is Portkey's own model-catalog syntax, so it also selects portkey.
     if model.startswith(("portkey:", "@")):
@@ -265,6 +284,8 @@ def stream(
         yield from _stream_openai(model, system, messages, tools)
     elif provider == "ollama":
         yield from _stream_ollama(model, system, messages, tools)
+    elif provider == "vllm":
+        yield from _stream_vllm(model, system, messages, tools)
     elif provider == "portkey":
         yield from _stream_portkey(model, system, messages, tools)
     else:
@@ -599,12 +620,17 @@ def _stream_openai(model, system, messages, tools):
     yield from _stream_openai_chat(client, model, system, messages, tools)
 
 
-def _stream_openai_chat(client, model, system, messages, tools):
+def _stream_openai_chat(client, model, system, messages, tools, reasoning=False):
     """The Chat Completions streaming core, shared by the OpenAI provider and the
-    ollama provider (which speaks the same OpenAI-compatible API). The caller
-    supplies an already-constructed client and the resolved model name; everything
-    below -- message conversion, tool-call accumulation, usage tracking -- is
-    identical regardless of which endpoint the client points at."""
+    ollama and vLLM providers (which speak the same OpenAI-compatible API). The
+    caller supplies an already-constructed client and the resolved model name;
+    everything below -- message conversion, tool-call accumulation, usage
+    tracking -- is identical regardless of which endpoint the client points at.
+
+    reasoning=True (vLLM): stream the `reasoning` delta field as ReasoningDelta
+    events, and send each assistant turn's `reasoning` part back on its message,
+    which vLLM hands to the chat template as `reasoning_content`. Off for the
+    other providers, whose behavior it leaves untouched."""
     import json
 
     openai_tools = [
@@ -649,9 +675,12 @@ def _stream_openai_chat(client, model, system, messages, tools):
             oai_msg = {"role": "assistant", "content": None}
             tool_calls = []
             text_parts = []
+            reasoning_parts = []
             for item in msg["content"]:
                 if item.get("type") == "text":
                     text_parts.append(item["text"])
+                elif item.get("type") == "reasoning":
+                    reasoning_parts.append(item["text"])
                 elif item.get("type") == "tool_call":
                     tool_calls.append({
                         "id": item["id"],
@@ -662,6 +691,8 @@ def _stream_openai_chat(client, model, system, messages, tools):
                 oai_msg["content"] = "\n".join(text_parts)
             if tool_calls:
                 oai_msg["tool_calls"] = tool_calls
+            if reasoning and reasoning_parts:
+                oai_msg["reasoning"] = "".join(reasoning_parts)
             openai_messages.append(oai_msg)
 
     usage = Usage()
@@ -716,6 +747,16 @@ def _stream_openai_chat(client, model, system, messages, tools):
             continue
 
         delta = chunk.choices[0].delta
+
+        if reasoning:
+            # vLLM >= 0.11 names it `reasoning`; older servers (and some
+            # other OpenAI-compatible ones) `reasoning_content`. Neither is in
+            # the openai SDK's schema, but it keeps unknown fields as attributes.
+            thought = (getattr(delta, "reasoning", None)
+                       or getattr(delta, "reasoning_content", None))
+            if thought:
+                emitted = True
+                yield ReasoningDelta(thought)
 
         if delta.content:
             emitted = True
@@ -1022,3 +1063,23 @@ def _stream_openai_responses(model, system, messages, tools):
                     usage.thinking_tokens = getattr(details, "reasoning_tokens", 0) or 0
 
     yield Done(usage)
+
+
+def _stream_vllm(model, system, messages, tools):
+    """Model served by a running vLLM server (see vllm.py). The shared Chat
+    Completions core does the work, with reasoning on: start the server with
+    a `--reasoning-parser` and the model's thinking streams back separately
+    from its answer, and is replayed on later turns as models like Qwen3 expect.
+    Sampling comes from the server (the model's generation_config.json, or
+    `--override-generation-config`), so gerbil sends none. The `vllm:` prefix is
+    stripped for the request and kept everywhere else, like `ollama:`."""
+    from openai import OpenAI
+
+    from .vllm import vllm_api_key, vllm_base_url, vllm_model_name
+
+    # No _timeout_kwargs(), like ollama: a local server can sit silent for
+    # minutes prefilling a long context, and there is no metered cache to lose.
+    client = OpenAI(api_key=vllm_api_key(), base_url=vllm_base_url())
+    yield from _stream_openai_chat(
+        client, vllm_model_name(model), system, messages, tools, reasoning=True,
+    )

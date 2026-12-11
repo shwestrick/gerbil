@@ -28,7 +28,8 @@ The defining design choices:
   builds, but are read-only to the agent: a patch cannot carry submodule work, so
   gerbil strips any submodule change before emitting one (see the invariants).
 - **Provider-agnostic**: one unified streaming interface over Gemini, Anthropic,
-  OpenAI, ollama (local models, `--model ollama:<NAME>`), and Portkey AI
+  OpenAI, ollama (local models, `--model ollama:<NAME>`), vLLM (a running
+  server, `--model vllm:<NAME>`), and Portkey AI
   gateways (`--model portkey:<MODEL>` or a bare `@provider/model` catalog name;
   auth via `PORTKEY_API_KEY`, self-hosted gateway via `PORTKEY_BASE_URL`).
   Model is selected with `--model`; provider is auto-detected from the name.
@@ -93,9 +94,12 @@ src/gerbil/
                         right, attached to a detached runner process via the
                         registry files. The only module that imports textual
   providers.py          unified LLM streaming over gemini/anthropic/openai/
-                        ollama/portkey
+                        ollama/vllm/portkey
   ollama.py             host-side ollama server detect/start/stop + model check
                         (local provider; reuses the OpenAI-compatible stream core)
+  vllm.py               vLLM server base URL + served-model / max_model_len check
+                        (local provider, user-run server; same stream core, with
+                        reasoning streamed and replayed)
   runtime.py            container-runtime selection (GERBIL_SANDBOX=docker|podman)
                         + the podman client (a Docker-SDK-shaped façade over the
                         podman CLI, so sandbox.py never branches on the engine)
@@ -541,6 +545,7 @@ uv run python tests/test_runs.py         # background-run registry: naming, live
 uv run python tests/test_empty_turn.py   # glitched empty-turn guard + filter (no network)
 uv run python tests/test_sandbox_cleanup.py  # container cleanup on interrupt (no Docker)
 uv run python tests/test_ollama.py       # ollama provider plumbing (no Docker; live smoke if a server is up)
+uv run python tests/test_vllm.py         # vllm provider + reasoning replay (no Docker; live smoke if a server is up)
 uv run python tests/test_portkey.py      # portkey provider plumbing (no Docker/key; live smoke if PORTKEY_API_KEY + PORTKEY_TEST_MODEL set)
 uv run python tests/test_stream_timeout.py  # stalled-stream idle timeout reaches every metered client (no network)
 uv run python tests/test_context_windows.py # context-window fallback table + model matching (no network)

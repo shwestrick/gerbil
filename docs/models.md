@@ -38,6 +38,33 @@ remote box with a real GPU).
 Note that ollama runs on the **host**, not in the sandbox -- the container
 holds the Lean toolchain, not the model.
 
+## Local models with vLLM
+
+To run against a model on a [vLLM](https://docs.vllm.ai) server, use the
+`vllm:<NAME>` model syntax, where NAME is the server's model id (its
+`--served-model-name`, or the path/repo given to `vllm serve`):
+
+```console
+$ vllm serve PrincetonPLI/Goedel-Prover-V3-FP8 --served-model-name Goedel-Prover-V3 \
+    --enable-auto-tool-choice --tool-call-parser qwen3_coder --reasoning-parser qwen3 ...
+$ gerbil run --model vllm:Goedel-Prover-V3 --prompt prompt.md
+```
+
+Unlike ollama, gerbil does not start the server -- a `vllm serve` command line
+is specific to the model and the hardware, and loading takes minutes -- but it
+checks, before the first turn, that a server is up and serving NAME. Set
+`VLLM_BASE_URL` for a non-default address (default `http://localhost:8000/v1`)
+and `VLLM_API_KEY` if the server was started with `--api-key`.
+
+The server needs `--enable-auto-tool-choice` and the model's
+`--tool-call-parser`, or gerbil's tool calls come back as plain text. With a
+`--reasoning-parser`, the model's thinking streams (dimmed) into the live view
+and is sent back on each later turn, as reasoning models like Qwen3 are trained
+to expect; it is not part of the logged reply. gerbil sends no sampling
+parameters, so the server's defaults apply (the model's
+`generation_config.json`, or `--override-generation-config`). The context
+window is read from the server's `max_model_len`, and usage costs nothing.
+
 ## Portkey gateways
 
 gerbil supports [Portkey](https://app.portkey.ai), which is useful when your
@@ -76,7 +103,7 @@ failed attempt ran, so a stall is easy to tell apart from an instant `503`:
 [provider unavailable after 120s: ReadTimeout: The read operation timed out; retrying in 5s (attempt 1)]
 ```
 
-This does not apply to `ollama:` models, where a local server legitimately goes
+This does not apply to `ollama:` or `vllm:` models, where a local server legitimately goes
 quiet for minutes while loading a model and there is no metered cache to lose.
 
 ## Context window
@@ -84,8 +111,8 @@ quiet for minutes while loading a model and there is no metered cache to lose.
 gerbil shows how much of the model's context window a session is using. It
 works out the number from three sources, most trustworthy first:
 
-1. **The provider**, asked live. Only Gemini and Anthropic publish a context
-   window; the OpenAI models endpoint doesn't, gateways don't, and a local
+1. **The provider**, asked live. Only Gemini, Anthropic, and a vLLM server
+   publish a context window; the OpenAI models endpoint doesn't, gateways don't, and a local
    ollama model has no endpoint to ask.
 2. **`~/.gerbil/context-windows.jsonl`**, gerbil's own record of every answer
    it has ever gotten from step 1. A model queried once stays known afterwards

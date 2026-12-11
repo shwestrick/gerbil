@@ -368,6 +368,8 @@ def _add_run_options(p) -> None:
             f"LLM to use (default: {DEFAULT_MODEL}). Provider is auto-detected. "
             f"Use `ollama:<NAME>` for a local model served by ollama (e.g. "
             f"ollama:qwen2.5-coder); gerbil starts the server if one isn't running. "
+            f"Use `vllm:<NAME>` for a model on a running vLLM server (NAME is its "
+            f"served model name; VLLM_BASE_URL, default http://localhost:8000/v1). "
             f"Use `portkey:<MODEL>` (or a bare @provider/model catalog name) to "
             f"route through a Portkey AI gateway; set PORTKEY_API_KEY and, for a "
             f"self-hosted gateway, PORTKEY_BASE_URL. "
@@ -1251,7 +1253,7 @@ def cmd_summarize(args) -> None:
 
     print(bold("By model"))
     for model, m in sorted(by_model.items(), key=lambda kv: -(kv[1]["cost"] or 0.0)):
-        if model.startswith("ollama:"):
+        if model.startswith(("ollama:", "vllm:")):
             known = style(" (local)", "gray")
         elif model in MODEL_PRICING:
             known = ""
@@ -1621,6 +1623,10 @@ def cmd_run(args) -> None:
                 _start_ollama(args.model, stack)
                 if args.small_model:
                     _start_ollama(args.small_model, stack)
+                # A vllm: model's server is the user's to run; just make sure
+                # it is up and serving the model before the first turn.
+                for m in (args.model, args.small_model):
+                    _check_vllm(m)
                 mcp, mcp_warning = (
                     _start_mcp(sandbox, stack) if args.mcp else (None, None)
                 )
@@ -1999,6 +2005,8 @@ def cmd_resume(args) -> None:
                 _start_ollama(parsed.model, stack)
                 if parsed.small_model:
                     _start_ollama(parsed.small_model, stack)
+                for m in (parsed.model, parsed.small_model):
+                    _check_vllm(m)
                 mcp, mcp_warning = (
                     _start_mcp(sandbox, stack) if args.mcp else (None, None)
                 )
@@ -2489,6 +2497,17 @@ def _start_ollama(model, stack):
     stack.enter_context(OllamaServer())
     ensure_model_available(model)
     print(style(f"[ollama: serving {model}]", "gray"), flush=True)
+
+
+def _check_vllm(model):
+    """For a `vllm:<NAME>` model, exit unless a vLLM server is up and serving
+    NAME. No-op for any other model (and for None)."""
+    from .vllm import ensure_model_served, is_vllm_model, vllm_base_url
+
+    if not model or not is_vllm_model(model):
+        return
+    ensure_model_served(model)
+    print(style(f"[vllm: {model} at {vllm_base_url()}]", "gray"), flush=True)
 
 
 def _load_ralph_done_script(path_str: str | None, *, have_ralph: bool) -> str | None:
